@@ -1,0 +1,16 @@
+# For whoever rebuilds this tool from source - NOT needed by anyone just
+# running Bhoomi_Purchase_Automation_Tool.exe. The .exe is built with PyInstaller
+# --onefile, which bundles Python itself plus every dependency below
+# directly into the executable - end users never install anything.
+#
+# xmlrpc.client, tkinter, threading, queue, json, os are all in the
+# Python standard library and don't need listing here.
+
+openpyxl>=3.1
+pyinstaller>=6.0
+
+# Pillow is NOT needed to rebuild the exe - bhoomi_icon.ico and
+# bhoomi_logo.png already exist and are just bundled/read directly by
+# PyInstaller's --icon and --add-data flags. Only needed if regenerating
+# either one from a new source image:
+#   Pillow>=10.0

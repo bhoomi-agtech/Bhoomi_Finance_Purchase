@@ -1,0 +1,29 @@
+# Runtime/machine-specific state - regenerated automatically, never
+# meant to be shared or version-controlled.
+grn_tool_settings.json
+grn_tool_error_log.txt
+
+# Generated output files - this app writes its own output next to
+# itself by default (or into a user-configured folder elsewhere).
+# None of these are part of the application's source.
+GRN *.xlsx
+GRN Review Report *.xlsx
+Purchase Reconciliation *.xlsx
+Purchase Import *.xlsx
+Zoho Upload.xlsx
+Verification Report *.xlsx
+Automation_Outputs_Run_*/
+
+# PyInstaller build artifacts - only exist transiently while rebuilding
+# the exe, never meant to be committed (the exe itself IS committed,
+# see README.txt/NOTES_technical.md for the build command).
+build/
+__pycache__/
+*.spec
+
+# Credentials never live in this folder by design (they're stored in
+# %APPDATA%\BhoomiGRNTool\, outside any project folder, specifically so
+# they can never get swept up here) - this is a defensive backstop only,
+# not the actual safeguard.
+config.json
+zoho_config.json
