@@ -51,14 +51,23 @@ VALUE_DIFF_TOLERANCE = 1.0  # same tolerance convention as the Purchase Converte
 # Matches the real "Daily GRN vs Invoice reconciliation.xlsx" sheet's own
 # look exactly (checked directly, not guessed): Calibri 11 bold headers
 # with NO fill colour at all (just bold text, centered), Arial 11 plain
-# body text, "#,##0.00" money format, "m/d/yyyy" dates. That sheet was
-# also checked for any highlighting on a row with a real ~1,100 mismatch
-# (P59410) - none found anywhere in the first 500 rows scanned - so this
-# tool no longer colours flagged rows either; "Needs Review" text is the
-# only flag, matching their own convention instead of our own invented one.
+# body text, "#,##0.00" money format. That sheet was also checked for any
+# highlighting on a row with a real ~1,100 mismatch (P59410) - none found
+# anywhere in the first 500 rows scanned - so this tool no longer colours
+# flagged rows either; "Needs Review" text is the only flag, matching
+# their own convention instead of our own invented one.
+#
+# DATE_FORMAT was originally "m/d/yyyy" (doc 1's real reference sheet
+# genuinely, deliberately uses that literal format - re-confirmed
+# directly, not locale-adaptive - see NOTES_technical.md). Explicit user
+# instruction (2026-08-29) overrides that per-document fidelity: every
+# date column across every tab's output must align on one convention,
+# DD-MM-YYYY, so a person comparing files from the same automation run
+# doesn't see two different date orders. Changed to match
+# reconciliation_core.RECONCILE_DATE_FORMAT exactly.
 HEADER_FONT = Font(name="Calibri", size=11, bold=True)
 BODY_FONT = Font(name="Arial", size=11)
-DATE_FORMAT = "m/d/yyyy"
+DATE_FORMAT = "dd-mm-yyyy"
 MONEY_FORMAT = "#,##0.00"
 
 

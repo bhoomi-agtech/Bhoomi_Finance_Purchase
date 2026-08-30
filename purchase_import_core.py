@@ -323,10 +323,12 @@ def _round_half_up(x):
 
 def build_upload_rows(import_path, log=print):
     """Reads back an Import file (possibly hand-corrected after
-    write_import_output()) and produces the final Zoho Bill-upload rows,
-    with rounding adjustments computed and de-duplicated to one per PO -
-    see module docstring for why Step 21 (the actual Zoho upload) is
-    never done here."""
+    write_import_output()) and produces the final Zoho Bill-upload rows.
+    Quantity and Rate are written unrounded; the rounding adjustment is
+    computed once per PO (on the true, unrounded PO total) and placed
+    on that PO's last line only - see the comments below for the real
+    Adj-sheet mechanism this was verified against. See module docstring
+    for why Step 21 (the actual Zoho upload) is never done here."""
     log(f"Reading Import file: {import_path}")
     wb = openpyxl.load_workbook(import_path, data_only=True)
     ws = wb.active
@@ -337,7 +339,7 @@ def build_upload_rows(import_path, log=print):
         if v:
             header_row[str(v).strip().lower()] = c
 
-    required = ["po no", "vendor (zoho)", "product name", "sku code", "invoiced quantity", "invoice price", "invoice value"]
+    required = ["po no", "vendor (zoho)", "product name", "sku code", "invoiced quantity", "invoice price"]
     missing = [h for h in required if h not in header_row]
     if missing:
         raise PurchaseImportError(
@@ -356,53 +358,78 @@ def build_upload_rows(import_path, log=print):
             continue
         qty = get("converted quantity") or get("invoiced quantity") or 0
         price = get("converted price") or get("invoice price") or 0
-        invoice_value = get("invoice value") or 0
         lines.append({
             "po": po, "date": get("date"), "vendor": get("vendor (zoho)") or get("vendor (odoo)"),
             "product_name": get("product name"), "sku": get("sku code"),
-            "qty": qty, "price": price, "invoice_value": invoice_value,
+            "qty": qty, "price": price,
         })
 
     log(f"{len(lines)} line(s) read.")
 
-    # Per-PO totals for the rounding-adjustment calculation (doc 3 Steps
-    # 14-15's pivot), computed once per PO rather than the manual
-    # VLOOKUP-then-de-duplicate dance - since this is generated
-    # programmatically, the adjustment is just assigned to one row per
-    # PO directly, with nothing to de-duplicate after the fact.
+    # Per-PO rounding adjustment (doc 3 Steps 14-15's Adj pivot),
+    # verified line-for-line against the real "Purchase Reconciliation
+    # 19.08.26.xlsx" Upload/Adj sheets (2026-08-30) - see
+    # NOTES_technical.md for the full worked trace. Ground truth found
+    # there, corrected from an earlier wrong assumption:
+    #   - Quantity and Rate are NEVER rounded - the real Upload sheet's
+    #     own Quantity column has plenty of decimals (e.g. 632.4, 218.5).
+    #     Confirms the user's own description exactly: "Rounding off
+    #     does not happen at Quantity or at Rate cols."
+    #   - Value = Quantity x Rate, computed with the TRUE (unrounded)
+    #     Quantity - this is the real Value column's own live formula
+    #     (=+L*M), not a separately-rounded number.
+    #   - The Adj sheet is a pivot of that Value column, summed PER PO
+    #     ("Sum of Value"), THEN rounded once at the PO-total level
+    #     (round-half-up) - NOT each line rounded and summed
+    #     separately, and NOT compared against doc 2's Invoice Value
+    #     (a different field that isn't guaranteed to equal
+    #     Quantity x Rate once a conversion factor is involved).
+    #     Adjustment = rounded PO total - true PO total.
     po_true_totals = {}
-    po_rounded_totals = {}
     for l in lines:
-        rounded_qty = _round_half_up(l["qty"])
-        rounded_value = rounded_qty * l["price"]
-        po_true_totals[l["po"]] = po_true_totals.get(l["po"], 0) + (l["invoice_value"] or 0)
-        po_rounded_totals[l["po"]] = po_rounded_totals.get(l["po"], 0) + rounded_value
+        true_value = l["qty"] * l["price"]
+        po_true_totals[l["po"]] = po_true_totals.get(l["po"], 0) + true_value
 
-    # rounded - true (NOT true - rounded) - checked directly against the
-    # real Adj sheet, not assumed: P66019 (true 23907.5 -> rounded
-    # 23908) shows diff +0.5; P64426 (true 403.2 -> rounded 403) shows
-    # diff -0.2. Both match this exact sign convention.
+    # rounded - true (NOT true - rounded) - matches the real Adj sheet's
+    # own sign convention: P66019 (true 23907.5 -> rounded 23908) shows
+    # diff +0.5; P64426 (true 403.2 -> rounded 403) shows diff -0.2.
     adjustment_by_po = {
-        po: round(po_rounded_totals[po] - po_true_totals[po], 2)
-        for po in po_true_totals
+        po: round(_round_half_up(total) - total, 2)
+        for po, total in po_true_totals.items()
     }
 
-    seen_po_for_adjustment = set()
+    # Every real multi-line PO checked (P66286, P66262, P66260, P66223)
+    # has Adjustment=0 on every line except the LAST one for that PO,
+    # which carries the whole PO's adjustment (confirmed via the real
+    # cell formulas: earlier lines are a literal 0, only the last line
+    # has =+VLOOKUP(...)). Assign it to the last occurrence of each PO
+    # by pre-counting how many lines each PO has.
+    po_line_count = {}
+    for l in lines:
+        po_line_count[l["po"]] = po_line_count.get(l["po"], 0) + 1
+
+    seen_count_for_po = {}
     upload_rows = []
     for l in lines:
-        rounded_qty = _round_half_up(l["qty"])
         po = l["po"]
-        adjustment = 0.0
-        if po not in seen_po_for_adjustment:
-            adjustment = adjustment_by_po.get(po, 0.0)
-            seen_po_for_adjustment.add(po)  # only the first line of each PO carries the adjustment - see docstring
+        seen_count_for_po[po] = seen_count_for_po.get(po, 0) + 1
+        is_last_line_for_po = seen_count_for_po[po] == po_line_count[po]
+        adjustment = adjustment_by_po.get(po, 0.0) if is_last_line_for_po else 0.0
+        # Rate is written at FULL precision, not pre-rounded to 2 dp -
+        # matches the real Upload sheet, which stores Rate unrounded
+        # (e.g. a real 33.333... rate displays as "33.33" only via cell
+        # formatting) and computes Value from that same full-precision
+        # Rate. Pre-rounding Rate here would make this row's own printed
+        # Value not equal its own printed Quantity x Rate, and would
+        # drift the adjustment maths above out of sync with what's shown.
+        value = l["qty"] * l["price"]
         upload_rows.append([
             l["date"], po, "Draft", "Unregistered Business",
             l["vendor"], l["product_name"], l["sku"],
-            rounded_qty, round(l["price"], 2), adjustment,
+            l["qty"], l["price"], value, adjustment,
         ])
 
-    zero_adj = sum(1 for r in upload_rows if r[9] == 0)
+    zero_adj = sum(1 for r in upload_rows if r[10] == 0)
     log(f"{len(upload_rows)} row(s) built. {zero_adj} with a zero adjustment (doc 3 Step 18 would filter these before upload).")
     return upload_rows
 
@@ -411,12 +438,17 @@ def build_upload_rows(import_path, log=print):
 # see reconciliation_core.py's earlier investigation notes), minus the
 # columns that were empty/constant on every real row checked
 # (Transaction Posting Date, Is Inclusive Tax, Location Name, Account) -
-# kept to the columns that actually vary per line.
+# kept to the columns that actually vary per line. Value IS included
+# (real header order: ... Quantity, Rate, Value, Adjustment) even though
+# Zoho itself computes Value on import from Quantity x Rate - it's here
+# so a person reviewing this file before upload can see it directly,
+# same as the real reference file does, rather than having to multiply
+# by hand.
 UPLOAD_HEADERS = [
     "Bill Date", "Bill Number", "Bill Status", "GST Treatment",
-    "Vendor Name", "Item Name", "SKU", "Quantity", "Rate", "Adjustment",
+    "Vendor Name", "Item Name", "SKU", "Quantity", "Rate", "Value", "Adjustment",
 ]
-UPLOAD_MONEY_COLUMNS = {8, 9}
+UPLOAD_MONEY_COLUMNS = {7, 8, 9, 10}
 UPLOAD_DATE_COLUMNS = {0}
 
 
@@ -439,7 +471,7 @@ def write_upload_output(rows, output_path):
             elif col_idx in UPLOAD_DATE_COLUMNS and c.value is not None:
                 c.number_format = rc.RECONCILE_DATE_FORMAT
 
-    widths = {"A": 12, "B": 12, "C": 10, "D": 22, "E": 26, "F": 24, "G": 10, "H": 10, "I": 10, "J": 12}
+    widths = {"A": 12, "B": 12, "C": 10, "D": 22, "E": 26, "F": 24, "G": 10, "H": 10, "I": 10, "J": 12, "K": 12}
     for col_letter, width in widths.items():
         ws.column_dimensions[col_letter].width = width
     ws.freeze_panes = "A2"

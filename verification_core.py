@@ -121,8 +121,8 @@ MODES = {
         # this column) - same key shape as Reconciliation's (PO, line
         # item) pair, just under Zoho's own column name for it.
         key_columns=["Bill Number", "SKU"],
-        compare_columns=["Quantity", "Rate", "Adjustment"],
-        numeric_columns={"Quantity", "Rate", "Adjustment"},
+        compare_columns=["Quantity", "Rate", "Value", "Adjustment"],
+        numeric_columns={"Quantity", "Rate", "Value", "Adjustment"},
         # The real workbook's "Upload" sheet has distinctive headers
         # ("Bill Date", "Transaction Posting Date", "GST Treatment", "Is
         # Inclusive Tax") not shared with its other sheets, so a tie is

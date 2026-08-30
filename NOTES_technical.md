@@ -17,6 +17,124 @@ scope boundary (read-only everywhere; step 8, bill creation, and step 5,
 the Google Sheet update, are both out of scope by design, not an
 oversight).
 
+## 2026-08-30 (latest) — Zoho Upload adjustment logic was fundamentally wrong; GRN date format unified to DD-MM-YYYY
+
+User reviewed a real Tab 4 run (`Purchase Import 2026-08-18 to 2026-08-19.xlsx` /
+`Zoho Upload.xlsx`) and flagged two problems directly: dates weren't
+aligned to DD-MM-YYYY everywhere, and "the Zoho upload sheet, our
+adjustment is all wrong" - with a precise clue: "Rounding off does not
+happen at Quantity or at Rate cols it happens at the value which is
+calculated as quantity * Rate," and a pointer to check the real
+`Purchase Reconciliation 19.08.26.xlsx` Upload tab directly.
+
+**Investigation, grounded against that real file (not assumed):**
+inspected the Upload sheet's real cell values AND formulas
+(`data_only=True`/`False`) together. Found:
+  - `Value` column is a live formula `=+L{row}*M{row}` (Quantity x
+    Rate) - not a separately-rounded number.
+  - Real `Quantity` values are frequently decimal (e.g. 632.4,
+    218.5, 71.1) - directly contradicting the prior implementation's
+    assumption that the output `Quantity` column should hold a
+    rounded whole number.
+  - `Adjustment` column is `=+VLOOKUP(C{row},Adj!D:G,4,)` - looked up
+    from a pivot table on the `Adj` sheet. That pivot's own columns
+    are: D = PO/Bill Number, E = "Sum of Value" (SUM of the Upload
+    sheet's Value column, per PO, across ALL that PO's lines), F =
+    `ROUND` of that PO total, G = F - E (the adjustment). Confirmed
+    against ~10 real non-zero rows (P66308, P66286, P66262, P66260,
+    P66255, P66293, P66227, P66223, plus P64426/P66019 checked
+    earlier) - every one matches `round_half_up(sum of true qty*rate
+    for the PO) - (sum of true qty*rate for the PO)` exactly.
+  - For a multi-line PO (e.g. P66286 = 2 lines), checked the actual
+    formulas: the first line's Adjustment cell is a literal `0`, only
+    the LAST line has the live VLOOKUP formula. This is a manual
+    convention baked into the real file, not a coincidence - the
+    adjustment belongs on the PO's last line, not its first.
+
+**What was wrong before:** `build_upload_rows()` rounded each line's
+Quantity individually (`_round_half_up(qty)`), multiplied by price to
+get a "rounded value," summed those per PO, and compared the sum
+against `invoice_value` (a field from doc 2's Invoice Value column,
+sourced independently of Quantity x Rate - not guaranteed equal once a
+conversion factor is involved). It also wrote the ROUNDED quantity into
+the output's Quantity column, and put the adjustment on each PO's
+FIRST line. All three were wrong: Quantity/Rate must stay unrounded in
+the output, the true PO total must be `sum(qty * price)` computed
+directly (not sourced from Invoice Value), and the adjustment goes on
+the LAST line of the PO, not the first.
+
+**Fix**, in `purchase_import_core.py`'s `build_upload_rows()`: compute
+`po_true_totals[po] = sum(qty * price for each line)` directly (true,
+unrounded values); `adjustment_by_po[po] = round(round_half_up(total) -
+total, 2)`; count lines per PO up front and assign the adjustment only
+when a line is the last occurrence of its PO, zero everywhere else;
+write `l["qty"]` (unrounded) into the output's Quantity column instead
+of `_round_half_up(l["qty"])`. The now-unused `invoice_value` field was
+dropped from the per-line dict and from the Import-file's `required`
+column check (was never actually needed to validate the file shape).
+
+Verified directly against the real numbers before considering this
+done: simulated the new logic against 6 real POs pulled from
+`Purchase Reconciliation 19.08.26.xlsx` (P66308, P66286, P66262,
+P66260, P66223, P66227) - every computed adjustment matched the real
+Adj sheet's value exactly (0.5, 0.4, 0.2, 0.3, -0.2, -0.4).
+
+**Second fix, same session:** `grn_core.py`'s `DATE_FORMAT` was
+`"m/d/yyyy"` - deliberately, grounded against doc 1's own real
+reference sheet at the time (see the 2026-08-29 "Tab 3's Date column"
+entry below for why that was the considered-correct call then: two
+different real source documents, two different real conventions, not
+a single answer to unify). Direct, explicit user instruction now
+overrides that per-document fidelity: "the dates in every place has to
+be aligned DD-MM-YYYY" - read as a request for one consistent
+convention across every tab's output, not a per-source-document match.
+Changed `DATE_FORMAT` to `"dd-mm-yyyy"`, matching
+`reconciliation_core.RECONCILE_DATE_FORMAT` exactly. Confirmed this is
+purely a display format on real `datetime` cell values (not a
+text/string change) by checking `verification_core.py` - it never
+compares formatted date strings, so Tab 5 verification is unaffected.
+
+Rebuilt. Windows Defender real-time protection is on with current
+signatures and raised nothing on the freshly-written exe (no
+`MpCmdRun`-triggered manual scan available on this session, but
+on-access scanning covers the same ground). Smoke-tested: launched, ran
+`build_upload_rows()` against the real Import file from the
+2026-08-18/19 run - 395 lines, 62 non-zero adjustments, quantities
+unrounded, adjustment on each PO's last line, matching every real case
+checked above - and the exe opens and stays running without crashing.
+
+**Same-day follow-up**: user reviewed a screenshot of the real Upload
+sheet directly and pointed out a Value column (Quantity x Rate) sits
+between Rate and Adjustment there - which this tool's own
+`UPLOAD_HEADERS` didn't have, on the theory that Zoho auto-computes
+Value on import so it wasn't needed in the file. Real point, missed:
+the column isn't there for Zoho, it's there for a PERSON reviewing the
+file before upload to see Quantity x Rate without doing the
+multiplication by hand - same as the real reference file. Added
+`"Value"` to `UPLOAD_HEADERS` (between Rate and Adjustment, matching
+the real column order) and to `UPLOAD_MONEY_COLUMNS`; `build_upload_rows()`
+now computes and writes it per line.
+
+While adding it, caught a related precision bug: `Rate` was being
+written as `round(l["price"], 2)` - a real value change, not just
+display - which meant a row's own printed Value could disagree with
+its own printed Quantity x Rate. Confirmed against the real file that
+Rate is stored at FULL precision there too (a real 33.333... rate only
+*displays* as "33.33" via cell formatting) and Value is computed from
+that same full-precision Rate, not a rounded one. Fixed by writing
+`l["price"]` unrounded and letting `MONEY_FORMAT` handle the 2-decimal
+display, matching the real file and keeping this row's own Value
+column exactly equal to its own Quantity x Rate. Also added `"Value"`
+to `verification_core.py`'s `purchase_import_upload` mode
+`compare_columns`/`numeric_columns`, since it's now a real output
+column worth checking against a manual reference the same way Quantity/
+Rate/Adjustment already are.
+
+Verified: re-ran `build_upload_rows()` against the same real Import
+file - `Value == Quantity * Rate` exactly (checked programmatically,
+zero mismatches across all 395 rows), and the printed sample rows read
+correctly (e.g. 23.2 x 15 = 348.0).
+
 ## 2026-08-30 (later still) — Odoo and Zoho credentials split into two separate files
 
 Direct follow-up to the "SETTING UP A NEW COMPUTER" doc fix just below
